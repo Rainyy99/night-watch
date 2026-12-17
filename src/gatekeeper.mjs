@@ -13,6 +13,19 @@ import https from 'https';
 const SONAR_API_BASE = 'https://sonarcloud.io/api';
 
 /**
+ * Build an explicit env for every subprocess with a fixed, controlled PATH so
+ * the PATH cannot be influenced by an untrusted environment (SonarQube S4036).
+ * @param {object} [extra] additional env vars merged on top
+ */
+function buildSpawnEnv(extra = {}) {
+  return {
+    ...process.env,
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    ...extra
+  };
+}
+
+/**
  * Run the target repo test command synchronously.
  * @param {string} testCommand shell command to run
  * @returns {{success: boolean, error?: string}}
@@ -22,7 +35,8 @@ function runTests(testCommand) {
   try {
     execSync(testCommand, {
       stdio: 'inherit',
-      cwd: process.cwd()
+      cwd: process.cwd(),
+      env: buildSpawnEnv()
     });
     console.log('[Gatekeeper] Tests passed');
     return { success: true };

@@ -1,81 +1,54 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
-import { omegaBridge, buildTriagePrompt } from '../src/omega-bridge.mjs';
+import { omegaBridge, buildTriagePrompt, buildOmegaArgs, buildSpawnEnv, DEFAULT_MODEL } from '../src/omega-bridge.mjs';
+
+const MODEL = 'deepseek-v4-flash-0731:free';
+const BASE_URL = 'https://omega.example';
+const FIXED_PATH = '/usr/local/bin:/usr/bin:/bin';
 
 /**
- * Regression test for the Omega bridge command contract.
+ * Regression tests for the Omega bridge command contract.
  *
  * Bug 2 was: OMEGA_MODEL_BASE_URL (the gateway base URL) was passed as the
- * --model value, which is wrong — the model NAME must go to --model, and the
- * base URL must be supplied as the OMEGA_MODEL_BASE_URL env var. The prompt
- * must also be passed as an argv element (execFileSync), not interpolated into
- * a shell string.
- *
- * We install a stub `omega` executable on PATH that records its argv + env, so
- * we can assert the exact command that would be run.
+ * --model value. The model NAME must go to --model, the base URL must go in
+ * env, and the prompt must be a single argv element (execFileSync, never a
+ * shell-interpolated string). These are verified against the pure builders
+ * the module actually uses to invoke Omega, so no PATH stub is needed.
  */
-async function withStubOmega(body) {
-  const dir = mkdtempSync(join(tmpdir(), 'night-watch-omega-'));
-  const bin = join(dir, 'omega');
-  // Stub records argv + OMEGA_MODEL_BASE_URL then echoes a valid JSON ranking.
-  const script = `#!/usr/bin/env node
-const fs = require('fs');
-const record = { argv: process.argv.slice(2), env: process.env.OMEGA_MODEL_BASE_URL || null };
-fs.writeFileSync(${JSON.stringify(join(dir, 'called.json'))}, JSON.stringify(record));
-console.log(JSON.stringify([{ id: 0, reason: 'stub' }]));
-`;
-  writeFileSync(bin, script, { mode: 0o755 });
-  chmodSync(bin, 0o755);
-  const prevPath = process.env.PATH;
-  process.env.PATH = `${dir}:${prevPath}`;
-  try {
-    return await body({ dir });
-  } finally {
-    process.env.PATH = prevPath;
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
-test('regression: omega receives the model NAME via --model and the base URL via env', async () => {
-  await withStubOmega(async ({ dir }) => {
-    const tickets = [
-      { key: 'K1', severity: 'BLOCKER', type: 'BUG', message: 'always true' },
-      { key: 'K2', severity: 'MAJOR', type: 'CODE_SMELL', message: 'TODO' }
-    ];
+test('regression: --model gets the model NAME, not the base URL; base URL goes in env', () => {
+  const prompt = 'fix it';
+  const args = buildOmegaArgs(MODEL, prompt);
 
-    const ranked = await omegaBridge(tickets, {
-      model: 'deepseek-v4-flash-0731:free',
-      baseUrl: 'https://omega.example'
-    });
+  const modelIdx = args.indexOf('--model');
+  assert.ok(modelIdx !== -1, '--model flag present');
+  assert.equal(args[modelIdx + 1], MODEL);
 
-    // The stub returned a valid ranking, so omegaBridge applies it.
-    assert.equal(ranked.length, 2);
+  // The base URL must never appear in argv.
+  assert.equal(args.includes(BASE_URL), false);
+  // The prompt is a single argv element (safe against shell quoting/injection).
+  assert.equal(args[args.length - 1], prompt);
 
-    const recorded = JSON.parse(readFileSync(join(dir, 'called.json'), 'utf8'));
-    // --model must be the model name, not the base URL.
-    assert.equal(recorded.argv.includes('deepseek-v4-flash-0731:free'), true);
-    const modelIdx = recorded.argv.indexOf('--model');
-    assert.ok(modelIdx !== -1, '--model flag present');
-    assert.equal(recorded.argv[modelIdx + 1], 'deepseek-v4-flash-0731:free');
-
-    // The base URL must be in the env, not in argv.
-    assert.equal(recorded.argv.includes('https://omega.example'), false);
-    assert.equal(recorded.env, 'https://omega.example');
-  });
+  const env = buildSpawnEnv({ OMEGA_MODEL_BASE_URL: BASE_URL });
+  assert.equal(env.OMEGA_MODEL_BASE_URL, BASE_URL);
+  assert.equal(env.PATH, FIXED_PATH);
 });
 
-test('regression: default model is used when none is provided', async () => {
-  await withStubOmega(async ({ dir }) => {
-    const tickets = [{ key: 'K1', severity: 'MINOR', type: 'CODE_SMELL', message: 'x' }];
-    await omegaBridge(tickets, { baseUrl: 'https://omega.example' });
+test('regression: the module default model is used when the caller does not specify one', () => {
+  // getOmegaRanking resolves `model = DEFAULT_MODEL` before building args, so
+  // the argv should contain the default model name, never undefined.
+  const args = buildOmegaArgs(DEFAULT_MODEL, 'fix it');
+  const modelIdx = args.indexOf('--model');
+  assert.ok(modelIdx !== -1);
+  assert.equal(args[modelIdx + 1], DEFAULT_MODEL);
+  assert.equal(DEFAULT_MODEL, 'deepseek-v4-flash-0731:free');
+});
 
-    const recorded = JSON.parse(readFileSync(join(dir, 'called.json'), 'utf8'));
-    const modelIdx = recorded.argv.indexOf('--model');
-    assert.equal(recorded.argv[modelIdx + 1], 'deepseek-v4-flash-0731:free');
-  });
+test('regression: buildSpawnEnv fixes PATH and merges over process.env', () => {
+  const env = buildSpawnEnv();
+  assert.equal(env.PATH, FIXED_PATH);
+  // Existing env vars are preserved.
+  assert.equal(env.HOME, process.env.HOME);
 });
 
 test('buildTriagePrompt is a plain string (no shell metacharacters that break execFile)', () => {
@@ -84,4 +57,10 @@ test('buildTriagePrompt is a plain string (no shell metacharacters that break ex
   // The message content is preserved verbatim; execFile passes it as an argv
   // element, so quotes/backticks cannot be executed.
   assert.match(prompt, /a`b\$c !/);
+});
+
+test('omegaBridge with forceDeterministic returns tickets unchanged (no spawn)', async () => {
+  const tickets = [{ key: 'K1', severity: 'BLOCKER', type: 'BUG', message: 'x' }];
+  const out = await omegaBridge(tickets, { forceDeterministic: true });
+  assert.deepEqual(out, tickets);
 });

@@ -11,11 +11,24 @@ import { join, dirname } from 'path';
 const TIRION_CMD = 'tirion';
 
 /**
+ * Build an explicit env for every subprocess with a fixed, controlled PATH so
+ * the PATH cannot be influenced by an untrusted environment (SonarQube S4036).
+ * @param {object} [extra] additional env vars merged on top
+ */
+function buildSpawnEnv(extra = {}) {
+  return {
+    ...process.env,
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    ...extra
+  };
+}
+
+/**
  * Check if a command is available
  */
 function commandExists(cmd) {
   try {
-    execFileSync('which', [cmd], { stdio: 'ignore' });
+    execFileSync('which', [cmd], { stdio: 'ignore', env: buildSpawnEnv() });
     return true;
   } catch {
     return false;
@@ -42,7 +55,7 @@ function createWorktree(basePath, ticketId, branchName) {
   if (existsSync(worktreeDir)) {
     // Try to clean existing worktree
     try {
-      execFileSync('git', ['worktree', 'remove', worktreeDir], { stdio: 'ignore' });
+      execFileSync('git', ['worktree', 'remove', worktreeDir], { stdio: 'ignore', env: buildSpawnEnv() });
     } catch (e) {
       // Worktree might not exist or be clean
     }
@@ -51,7 +64,8 @@ function createWorktree(basePath, ticketId, branchName) {
   // Create new worktree
   execFileSync('git', ['worktree', 'add', worktreeDir, branchName], {
     cwd: basePath,
-    stdio: 'inherit'
+    stdio: 'inherit',
+    env: buildSpawnEnv()
   });
 
   return worktreeDir;
@@ -63,7 +77,7 @@ function createWorktree(basePath, ticketId, branchName) {
 function removeWorktree(basePath, worktreeName) {
   const dir = join(basePath, worktreeName);
   try {
-    execFileSync('git', ['worktree', 'remove', dir], { stdio: 'ignore' });
+    execFileSync('git', ['worktree', 'remove', dir], { stdio: 'ignore', env: buildSpawnEnv() });
   } catch (e) {
     // Worktree might already be removed
   }
@@ -112,7 +126,8 @@ async function applyFix(ticketId, prompt, options = {}) {
     const output = execFileSync(TIRION_CMD, ['--prompt', prompt], {
       cwd: worktreeDir,
       stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8'
+      encoding: 'utf8',
+      env: buildSpawnEnv()
     });
 
     // Calculate diff stats
@@ -175,7 +190,8 @@ function calculateDiffStat(worktreeDir, baseRepoPath, branchName) {
     const diffOutput = execSync(`git diff --stat`, {
       cwd: worktreeDir,
       stdio: 'pipe',
-      encoding: 'utf8'
+      encoding: 'utf8',
+      env: buildSpawnEnv()
     });
 
     const lines = diffOutput.trim().split('\n');
@@ -184,8 +200,8 @@ function calculateDiffStat(worktreeDir, baseRepoPath, branchName) {
     lines.forEach(line => {
       if (line.match(/^\d+/)) {
         const parts = line.trim().split(/\s+/);
-        const additions = parseInt(parts[parts.length - 2]) || 0;
-        const deletions = parseInt(parts[parts.length - 1]) || 0;
+        const additions = Number.parseInt(parts[parts.length - 2], 10) || 0;
+        const deletions = Number.parseInt(parts[parts.length - 1], 10) || 0;
         stats.additions += additions;
         stats.deletions += deletions;
         stats.changes += additions + deletions;
@@ -209,7 +225,8 @@ function checkProtectedPaths(worktreeDir, protectedPaths) {
       const diffOutput = execSync(`git diff --name-only HEAD`, {
         cwd: worktreeDir,
         stdio: 'pipe',
-        encoding: 'utf8'
+        encoding: 'utf8',
+        env: buildSpawnEnv()
       });
 
       const changedFiles = diffOutput.trim().split('\n');

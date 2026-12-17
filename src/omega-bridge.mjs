@@ -15,11 +15,36 @@ const DEFAULT_MODEL = process.env.OMEGA_MODEL || 'deepseek-v4-flash-0731:free';
 const DEFAULT_BASE_URL = process.env.OMEGA_MODEL_BASE_URL || 'https://your-omega-instance';
 
 /**
+ * Build an explicit env for every subprocess with a fixed, controlled PATH so
+ * the PATH cannot be influenced by an untrusted environment (SonarQube S4036).
+ * @param {object} [extra] additional env vars merged on top
+ */
+export function buildSpawnEnv(extra = {}) {
+  return {
+    ...process.env,
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    ...extra
+  };
+}
+
+/**
+ * Build the argv array for the Omega CLI invocation (execFileSync style, no
+ * shell interpolation) so the model NAME goes to --model and the prompt is a
+ * single argv element. Exported as a pure builder for contract testing.
+ * @param {string} model model name
+ * @param {string} prompt triage prompt
+ * @returns {string[]}
+ */
+export function buildOmegaArgs(model, prompt) {
+  return ['chat', '--backend', 'gateway', '--model', model, '--json', prompt];
+}
+
+/**
  * Check if Omega is available
  */
 function omegaAvailable() {
   try {
-    execFileSync('which', ['omega'], { stdio: 'ignore' });
+    execFileSync('which', ['omega'], { stdio: 'ignore', env: buildSpawnEnv() });
     return true;
   } catch {
     return false;
@@ -59,10 +84,10 @@ async function getOmegaRanking(tickets, topN = 10, model = DEFAULT_MODEL, baseUr
 
   try {
     console.log(`[Omega Bridge] Invoking Omega for triage ranking (model ${model})`);
-    const output = execFileSync('omega', ['chat', '--backend', 'gateway', '--model', model, '--json', prompt], {
+    const output = execFileSync('omega', buildOmegaArgs(model, prompt), {
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
-      env: { ...process.env, OMEGA_MODEL_BASE_URL: baseUrl }
+      env: buildSpawnEnv({ OMEGA_MODEL_BASE_URL: baseUrl })
     });
 
     const json = JSON.parse(output);
@@ -92,8 +117,8 @@ function applyOmegaRanking(tickets, omegaRanks) {
 
   const rankMap = new Map();
   omegaRanks.forEach((r, i) => {
-    const idx = parseInt(r.id);
-    if (!isNaN(idx) && idx >= 0 && idx < tickets.length) {
+    const idx = Number.parseInt(r.id);
+    if (!Number.isNaN(idx) && idx >= 0 && idx < tickets.length) {
       rankMap.set(idx, { ...r, originalIndex: idx });
     }
   });

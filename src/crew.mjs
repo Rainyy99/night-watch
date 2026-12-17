@@ -385,7 +385,7 @@ function main() {
         dryRun = true;
         break;
       case '--timeout':
-        timeoutMinutes = parseInt(args[++i], 10) || DEFAULT_CONFIG.timeoutMinutes;
+        timeoutMinutes = Number.parseInt(args[++i], 10) || DEFAULT_CONFIG.timeoutMinutes;
         break;
       default:
         console.error(`Unknown argument: ${args[i]}`);
