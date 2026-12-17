@@ -10,9 +10,15 @@
  */
 
 import { execFileSync } from 'child_process';
+import { existsSync } from 'fs';
 
 const DEFAULT_MODEL = process.env.OMEGA_MODEL || 'deepseek-v4-flash-0731:free';
 const DEFAULT_BASE_URL = process.env.OMEGA_MODEL_BASE_URL || 'https://your-omega-instance';
+
+// Absolute path to the Omega CLI. Resolved once from config/env so the command
+// is never looked up via PATH (SonarQube S4036). Can be overridden with the
+// OMEGA_BIN environment variable.
+const OMEGA_BIN = process.env.OMEGA_BIN || '/home/hatch/workspace/tools/omega/bin/omega';
 
 /**
  * Build an explicit env for every subprocess with a fixed, controlled PATH so
@@ -40,15 +46,11 @@ export function buildOmegaArgs(model, prompt) {
 }
 
 /**
- * Check if Omega is available
+ * Check if Omega is available by verifying the absolute binary exists.
+ * No PATH lookup is performed (SonarQube S4036).
  */
 function omegaAvailable() {
-  try {
-    execFileSync('which', ['omega'], { stdio: 'ignore', env: buildSpawnEnv() });
-    return true;
-  } catch {
-    return false;
-  }
+  return existsSync(OMEGA_BIN);
 }
 
 /**
@@ -84,7 +86,7 @@ async function getOmegaRanking(tickets, topN = 10, model = DEFAULT_MODEL, baseUr
 
   try {
     console.log(`[Omega Bridge] Invoking Omega for triage ranking (model ${model})`);
-    const output = execFileSync('omega', buildOmegaArgs(model, prompt), {
+    const output = execFileSync(OMEGA_BIN, buildOmegaArgs(model, prompt), {
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       env: buildSpawnEnv({ OMEGA_MODEL_BASE_URL: baseUrl })

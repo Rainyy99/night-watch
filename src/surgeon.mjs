@@ -4,15 +4,19 @@
  * Enforces diff-size cap and protected-paths list.
  */
 
-import { execFileSync, execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, renameSync } from 'fs';
 import { join, dirname } from 'path';
 
-const TIRION_CMD = 'tirion';
+// Absolute paths to external commands so no PATH lookup ever happens for them
+// (SonarQube S4036). Overridable via env for other install locations.
+const TIRION_BIN = process.env.TIRION_BIN || '/home/hatch/.local/bin/tirion';
+const GIT_BIN = '/usr/bin/git';
 
 /**
  * Build an explicit env for every subprocess with a fixed, controlled PATH so
  * the PATH cannot be influenced by an untrusted environment (SonarQube S4036).
+ * Kept as defense in depth; commands are also invoked by absolute path.
  * @param {object} [extra] additional env vars merged on top
  */
 function buildSpawnEnv(extra = {}) {
@@ -24,15 +28,11 @@ function buildSpawnEnv(extra = {}) {
 }
 
 /**
- * Check if a command is available
+ * Check if a command is available by verifying the absolute binary exists.
+ * No PATH lookup is performed (SonarQube S4036).
  */
-function commandExists(cmd) {
-  try {
-    execFileSync('which', [cmd], { stdio: 'ignore', env: buildSpawnEnv() });
-    return true;
-  } catch {
-    return false;
-  }
+function commandExists(binPath) {
+  return existsSync(binPath);
 }
 
 /**
@@ -55,14 +55,14 @@ function createWorktree(basePath, ticketId, branchName) {
   if (existsSync(worktreeDir)) {
     // Try to clean existing worktree
     try {
-      execFileSync('git', ['worktree', 'remove', worktreeDir], { stdio: 'ignore', env: buildSpawnEnv() });
+      execFileSync(GIT_BIN, ['worktree', 'remove', worktreeDir], { stdio: 'ignore', env: buildSpawnEnv() });
     } catch (e) {
       // Worktree might not exist or be clean
     }
   }
 
   // Create new worktree
-  execFileSync('git', ['worktree', 'add', worktreeDir, branchName], {
+  execFileSync(GIT_BIN, ['worktree', 'add', worktreeDir, branchName], {
     cwd: basePath,
     stdio: 'inherit',
     env: buildSpawnEnv()
@@ -77,7 +77,7 @@ function createWorktree(basePath, ticketId, branchName) {
 function removeWorktree(basePath, worktreeName) {
   const dir = join(basePath, worktreeName);
   try {
-    execFileSync('git', ['worktree', 'remove', dir], { stdio: 'ignore', env: buildSpawnEnv() });
+    execFileSync(GIT_BIN, ['worktree', 'remove', dir], { stdio: 'ignore', env: buildSpawnEnv() });
   } catch (e) {
     // Worktree might already be removed
   }
@@ -114,16 +114,16 @@ async function applyFix(ticketId, prompt, options = {}) {
   try {
     console.log(`[Surgeon] Applying fix for ${ticketId} in worktree ${branchName}`);
 
-    // Check if tirion is available
-    if (!commandExists(TIRION_CMD)) {
-      throw new Error(`Tirion not found: ${TIRION_CMD}. Please install it first.`);
+    // Check if tirion is available (absolute path, no PATH lookup)
+    if (!commandExists(TIRION_BIN)) {
+      throw new Error(`Tirion not found: ${TIRION_BIN}. Please install it first.`);
     }
 
     // Run Tirion in the worktree (argv array; no shell interpolation of the prompt)
-    const tirionArgs = [TIRION_CMD, '--prompt', prompt];
+    const tirionArgs = [TIRION_BIN, '--prompt', prompt];
     console.log(`[Surgeon] Invoking: ${tirionArgs.join(' ')}`);
 
-    const output = execFileSync(TIRION_CMD, ['--prompt', prompt], {
+    const output = execFileSync(TIRION_BIN, ['--prompt', prompt], {
       cwd: worktreeDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
@@ -187,7 +187,7 @@ async function applyFix(ticketId, prompt, options = {}) {
  */
 function calculateDiffStat(worktreeDir, baseRepoPath, branchName) {
   try {
-    const diffOutput = execSync(`git diff --stat`, {
+    const diffOutput = execFileSync(GIT_BIN, ['diff', '--stat'], {
       cwd: worktreeDir,
       stdio: 'pipe',
       encoding: 'utf8',
@@ -222,7 +222,7 @@ function checkProtectedPaths(worktreeDir, protectedPaths) {
 
   for (const path of protectedPaths) {
     try {
-      const diffOutput = execSync(`git diff --name-only HEAD`, {
+      const diffOutput = execFileSync(GIT_BIN, ['diff', '--name-only', 'HEAD'], {
         cwd: worktreeDir,
         stdio: 'pipe',
         encoding: 'utf8',
