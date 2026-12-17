@@ -1,0 +1,17 @@
+{
+  "targetRepoPath": "/path/to/target/repo",
+  "sonarProjectKey": "your-project-key",
+  "testCommand": "npm test",
+  "caps": {
+    "diffSizeCap": 1024,
+    "protectedPaths": [
+      "README.md",
+      "LICENSE",
+      ".github",
+      "docs"
+    ]
+  },
+  "omegaModelBaseUrl": "https://your-omega-instance",
+  "timeoutMinutes": 360,
+  "checkpointInterval": 60
+}

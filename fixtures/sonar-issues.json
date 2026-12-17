@@ -1,0 +1,87 @@
+{
+  "total": 5,
+  "p": 1,
+  "ps": 100,
+  "paging": {
+    "pageIndex": 1,
+    "pageSize": 100,
+    "total": 5
+  },
+  "issues": [
+    {
+      "key": "AW7vX2h4kQ1z9a8LmNpQr",
+      "rule": "javascript:S3649",
+      "severity": "BLOCKER",
+      "component": "acme-web:src/auth/login.js",
+      "line": 42,
+      "hash": "9c4b3a2d1e0f8a7b6c5d4e3f2a1b0c9d",
+      "message": "Change this condition so that it does not always evaluate to \"true\".",
+      "type": "BUG",
+      "status": "OPEN",
+      "resolution": null,
+      "project": "acme-web",
+      "creationDate": "2025-01-12T03:24:15+0000",
+      "updateDate": "2025-01-12T03:24:15+0000"
+    },
+    {
+      "key": "AW7vX2h4kQ1z9a8LmNpQs",
+      "rule": "javascript:S2077",
+      "severity": "CRITICAL",
+      "component": "acme-web:src/api/client.js",
+      "line": 118,
+      "hash": "8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c",
+      "message": "Make sure this SQL manipulation is safe here.",
+      "type": "VULNERABILITY",
+      "status": "OPEN",
+      "resolution": null,
+      "project": "acme-web",
+      "creationDate": "2025-01-11T09:12:44+0000",
+      "updateDate": "2025-01-11T09:12:44+0000"
+    },
+    {
+      "key": "AW7vX2h4kQ1z9a8LmNpQt",
+      "rule": "javascript:S1135",
+      "severity": "MAJOR",
+      "component": "acme-web:src/controllers/order.js",
+      "line": 73,
+      "hash": "7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f",
+      "message": "Complete the task associated to this TODO comment.",
+      "type": "CODE_SMELL",
+      "status": "OPEN",
+      "resolution": null,
+      "project": "acme-web",
+      "creationDate": "2025-01-10T15:41:02+0000",
+      "updateDate": "2025-01-10T15:41:02+0000"
+    },
+    {
+      "key": "AW7vX2h4kQ1z9a8LmNpQu",
+      "rule": "javascript:S1481",
+      "severity": "MINOR",
+      "component": "acme-web:src/utils/format.js",
+      "line": 19,
+      "hash": "6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c",
+      "message": "Remove this unused function parameter.",
+      "type": "CODE_SMELL",
+      "status": "OPEN",
+      "resolution": null,
+      "project": "acme-web",
+      "creationDate": "2025-01-09T22:08:31+0000",
+      "updateDate": "2025-01-09T22:08:31+0000"
+    },
+    {
+      "key": "AW7vX2h4kQ1z9a8LmNpQv",
+      "rule": "javascript:S1131",
+      "severity": "INFO",
+      "component": "acme-web:src/index.js",
+      "line": 5,
+      "hash": "5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b",
+      "message": "Replace this trailing whitespace with a newline.",
+      "type": "CODE_SMELL",
+      "status": "OPEN",
+      "resolution": null,
+      "project": "acme-web",
+      "creationDate": "2025-01-09T11:05:12+0000",
+      "updateDate": "2025-01-09T11:05:12+0000"
+    }
+  ]
+}

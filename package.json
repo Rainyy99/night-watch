@@ -1,0 +1,23 @@
+{
+  "name": "night-watch",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Night Watch — no merge without proof. An overnight agent crew for SonarQube Cloud issue triage and fixing.",
+  "main": "src/crew.mjs",
+  "scripts": {
+    "start": "node src/crew.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "report": "node src/reporter.mjs"
+  },
+  "keywords": [
+    "sonarqube",
+    "ai",
+    "automation",
+    "quality-gate"
+  ],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

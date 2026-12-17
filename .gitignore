@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Runtime artifacts
+run-log.jsonl
+night-watch.state.json
+night-watch.state.json.tmp
+reports/
+
+# Local config (keep the example, not your real one)
+night-watch.config.json
+
+# OS/editor noise
+.DS_Store
+*.log
