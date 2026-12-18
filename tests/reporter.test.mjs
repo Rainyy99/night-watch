@@ -51,6 +51,79 @@ test('report writes both Markdown and HTML files into the report dir', () => {
   }
 });
 
+test('report Fix Result shows branch name + diff stat when branchName is present instead of N/A', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'night-watch-report-branch-'));
+  try {
+    const out = report({
+      ...sampleData({
+        tickets: [
+          { state: 'ACCEPTED', severity: 'BLOCKER', key: 'AW7', message: 'Change this condition', fixResult: 'fixed in fix-AW7' },
+          { state: 'ACCEPTED', severity: 'MAJOR', key: 'BX9', message: 'Complete the TODO', branchName: 'fix-BX9', diffStat: { additions: 27, deletions: 23, changes: 50 } },
+          { state: 'REJECTED', severity: 'INFO', key: 'CY2', message: 'Trailing whitespace', branchName: 'fix-CY2' }
+        ]
+      }),
+      reportDir: dir
+    });
+
+    const md = readFileSync(out.markdownFile, 'utf8');
+    const html = readFileSync(out.htmlFile, 'utf8');
+
+    // Branch + diff stat rendered in both Markdown and HTML.
+    assert.match(md, /fix-BX9 \(\+27\/-23\)/);
+    assert.match(html, /fix-BX9 \(\+27\/-23\)/);
+    // A branch without diff stat still shows the branch (not N/A).
+    assert.match(md, /fix-CY2/);
+    assert.match(html, /fix-CY2/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('report Fix Result escapes pipe characters in the Markdown table cell', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'night-watch-report-pipe-'));
+  try {
+    const out = report({
+      ...sampleData({
+        tickets: [
+          { state: 'ACCEPTED', severity: 'BLOCKER', key: 'AW7', message: 'Change this condition', branchName: 'fix-AW7', diffStat: { additions: 1, deletions: 0, changes: 1 } },
+          { state: 'REJECTED', severity: 'MAJOR', key: 'BX9', message: 'Complete the TODO', fixResult: 'pipe|inresult' }
+        ]
+      }),
+      reportDir: dir
+    });
+
+    const md = readFileSync(out.markdownFile, 'utf8');
+    // Pipes inside the Fix Result value are escaped so the table stays intact.
+    assert.match(md, /pipe\\|inresult/);
+    assert.match(md, /fix-AW7 \(\+1\/-0\)/);
+    // The raw pipe would break the table cell; an unescaped occurrence must not
+    // sit directly on a Fix Result row.
+    assert.doesNotMatch(md, /\| pipe\|inresult \|/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('report Fix Result falls back to N/A when neither fixResult nor branchName exists', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'night-watch-report-na-'));
+  try {
+    const out = report({
+      ...sampleData({
+        tickets: [
+          { state: 'QUEUED', severity: 'INFO', key: 'ZZ9', message: 'No metadata yet' }
+        ]
+      }),
+      reportDir: dir
+    });
+
+    const md = readFileSync(out.markdownFile, 'utf8');
+    // The Fix Result cell for a metadata-less ticket shows 'N/A'.
+    assert.match(md, /ZZ9 \| No metadata yet\.\.\. \| N\/A \|/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('report surfaces a pull-the-plug resume note when provided', () => {
   const dir = mkdtempSync(join(tmpdir(), 'night-watch-report-ptp-'));
   try {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { omegaBridge, buildTriagePrompt, buildOmegaArgs, buildSpawnEnv, DEFAULT_MODEL } from '../src/omega-bridge.mjs';
+import { omegaBridge, buildTriagePrompt, buildOmegaArgs, buildSpawnEnv, DEFAULT_MODEL, parseOmegaRanking } from '../src/omega-bridge.mjs';
 
 const MODEL = 'deepseek-v4-flash-0731:free';
 const BASE_URL = 'https://omega.example';
@@ -63,4 +63,38 @@ test('omegaBridge with forceDeterministic returns tickets unchanged (no spawn)',
   const tickets = [{ key: 'K1', severity: 'BLOCKER', type: 'BUG', message: 'x' }];
   const out = await omegaBridge(tickets, { forceDeterministic: true });
   assert.deepEqual(out, tickets);
+});
+
+test('omegaBridge calls onStatus with deterministic when forceDeterministic', async () => {
+  const tickets = [{ key: 'K1', severity: 'BLOCKER', type: 'BUG', message: 'x' }];
+  const statuses = [];
+  const out = await omegaBridge(tickets, {
+    forceDeterministic: true,
+    onStatus: s => statuses.push(s)
+  });
+  assert.deepEqual(out, tickets);
+  assert.deepEqual(statuses, ['deterministic']);
+});
+
+test('parseOmegaRanking accepts a bare JSON array', () => {
+  const out = '[{"id":0,"reason":"first"},{"id":1,"reason":"second"}]';
+  assert.deepEqual(parseOmegaRanking(out), [
+    { id: 0, reason: 'first' },
+    { id: 1, reason: 'second' }
+  ]);
+});
+
+test('parseOmegaRanking unwraps an envelope with fenced JSON in content', () => {
+  const output = JSON.stringify({
+    content: 'Here is the ranking:\n```json\n[{"id":2,"reason":"third"}]\n```\n',
+    other: 'metadata'
+  });
+  assert.deepEqual(parseOmegaRanking(output), [{ id: 2, reason: 'third' }]);
+});
+
+test('parseOmegaRanking returns null for garbage', () => {
+  assert.equal(parseOmegaRanking('this is not JSON at all'), null);
+  assert.equal(parseOmegaRanking(''), null);
+  assert.equal(parseOmegaRanking(JSON.stringify({ content: 'no brackets here' })), null);
+  assert.equal(parseOmegaRanking('{ "not": "an array" }'), null);
 });

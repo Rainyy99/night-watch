@@ -9,7 +9,7 @@
 
 import { loadState, transitionTicket, recordCheckpoint, STATES, saveState } from './state.mjs';
 import { scout, getIssueSummary } from './scout.mjs';
-import { applyFix } from './surgeon.mjs';
+import { applyFix, finalizeFix } from './surgeon.mjs';
 import { gatekeeper } from './gatekeeper.mjs';
 import { report } from './reporter.mjs';
 import { omegaBridge } from './omega-bridge.mjs';
@@ -29,24 +29,36 @@ const DEFAULT_CONFIG = {
     diffSizeCap: 1024,
     protectedPaths: ['README.md', 'LICENSE', '.github', 'docs']
   },
+  omegaModel: 'deepseek-v4-flash-0731:free',
   omegaModelBaseUrl: 'https://your-omega-instance',
   timeoutMinutes: 360,
   checkpointInterval: 60
 };
 
 /**
- * Load configuration
+ * Load configuration, merging nested caps over defaults so partial caps work.
  */
 function loadConfig() {
+  let data = {};
   if (existsSync(CONFIG_FILE)) {
     try {
-      const data = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'));
-      return { ...DEFAULT_CONFIG, ...data };
+      data = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'));
     } catch (e) {
       console.error(`[Crew] Failed to parse ${CONFIG_FILE}: ${e.message}`);
     }
   }
-  return DEFAULT_CONFIG;
+
+  // Merge nested caps field-by-field so a partial caps { diffSizeCap } keeps the
+  // default protectedPaths and vice versa.
+  const config = {
+    ...DEFAULT_CONFIG,
+    ...data,
+    caps: {
+      ...DEFAULT_CONFIG.caps,
+      ...(data.caps || {})
+    }
+  };
+  return config;
 }
 
 /**
@@ -90,6 +102,38 @@ function writeRunLog(event) {
 }
 
 /**
+ * Build the prompt handed to Tirion for a single Sonar issue so it carries the
+ * full context: rule, file path (with the "<project>:" prefix stripped), line,
+ * severity, type and message, plus explicit constraints.
+ * @param {object} ticket the Sonar issue
+ * @returns {string} surgeon prompt
+ */
+export function buildSurgeonPrompt(ticket) {
+  const component = ticket.component || '';
+  // Strip the "<project>:" prefix SonarQube prepends to the file path.
+  const colonIdx = component.indexOf(':');
+  const filePath = colonIdx !== -1 ? component.slice(colonIdx + 1) : component;
+
+  const line = ticket.line ?? ticket.textRange?.startLine ?? 'unknown';
+  const msg = ticket.message || ticket.messageSummary || 'N/A';
+
+  return [
+    'Fix the following SonarQube issue:',
+    '',
+    `Rule: ${ticket.rule || 'unknown'}`,
+    `File: ${filePath || 'unknown'}`,
+    `Line: ${line}`,
+    `Severity: ${ticket.severity || 'INFO'}`,
+    `Type: ${ticket.type || 'unknown'}`,
+    `Message: ${msg}`,
+    '',
+    'Make the smallest fix that resolves this issue.',
+    'Edit only that file unless strictly necessary.',
+    'Do not commit, do not merge, and do not change unrelated code or formatting.'
+  ].join('\n');
+}
+
+/**
  * Process a single ticket through the pipeline.
  * @param {object} ticket the Sonar issue
  * @param {object} config resolved config
@@ -105,10 +149,12 @@ async function processTicket(ticket, config, dryRun = false) {
   transitionTicket(state, ticketId, STATES.FIXING);
   saveState(state);
 
-  // Apply fix using Surgeon
-  const prompt = `Fix this SonarQube issue: ${ticket.message || ticket.messageSummary || 'N/A'}`;
+  // Apply fix using Surgeon (flat options; surgeon resolves baseRepoPath etc.)
+  const prompt = buildSurgeonPrompt(ticket);
   const fixResult = await applyFix(ticketId, prompt, {
-    ...config,
+    baseRepoPath: config.targetRepoPath,
+    diffSizeCap: config.caps?.diffSizeCap,
+    protectedPaths: config.caps?.protectedPaths,
     dryRun
   });
 
@@ -121,6 +167,22 @@ async function processTicket(ticket, config, dryRun = false) {
   });
 
   if (!fixResult.success) {
+    // Clean up the worktree left behind by a failed fix (best effort).
+    if (!dryRun && fixResult.worktreeDir) {
+      try {
+        const fin = finalizeFix({
+          baseRepoPath: config.targetRepoPath,
+          worktreeDir: fixResult.worktreeDir,
+          branchName: fixResult.branchName,
+          accepted: false,
+          ticketId
+        });
+        writeRunLog({ ticketId, event: 'FINALIZE', committed: fin.committed, branchName: fin.branchName });
+      } catch (e) {
+        console.error(`[Crew] Finalize cleanup failed: ${e.message}`);
+      }
+    }
+
     // Transition to REJECTED or QUARANTINED. A rejection spends a retry; if the
     // retry budget is exhausted the state machine itself quarantines the ticket.
     if (fixResult.violations?.length > 0 || fixResult.message?.includes('exceeds cap')) {
@@ -143,9 +205,10 @@ async function processTicket(ticket, config, dryRun = false) {
   transitionTicket(state, ticketId, STATES.TESTING);
   saveState(state);
 
-  // Run Gatekeeper
+  // Run Gatekeeper in the fix worktree, not in the crew's cwd.
   const gateResult = await gatekeeper(ticketId, config.testCommand, config.sonarProjectKey, {
-    dryRun
+    dryRun,
+    cwd: fixResult.worktreeDir
   });
 
   writeRunLog({
@@ -155,6 +218,22 @@ async function processTicket(ticket, config, dryRun = false) {
     sonarStatus: gateResult.sonarStatus,
     testPassed: gateResult.testResult?.success
   });
+
+  // Finalize: commit accepted fixes, tear down the worktree either way.
+  if (!dryRun) {
+    try {
+      const fin = finalizeFix({
+        baseRepoPath: config.targetRepoPath,
+        worktreeDir: fixResult.worktreeDir,
+        branchName: fixResult.branchName,
+        accepted: gateResult.verdict === 'ACCEPTED',
+        ticketId
+      });
+      writeRunLog({ ticketId, event: 'FINALIZE', committed: fin.committed, branchName: fin.branchName });
+    } catch (e) {
+      console.error(`[Crew] Finalize failed: ${e.message}`);
+    }
+  }
 
   // Transition to SONAR_CHECK (skip in dry-run, where we still want a report)
   if (!dryRun) {
@@ -186,13 +265,27 @@ async function processTicket(ticket, config, dryRun = false) {
       saveState(state);
     }
   }
+
+  // Persist evidence (branch, diff stat, gate verdict) for the morning report.
+  if (fixResult.branchName) {
+    state = loadState();
+    const ticketState = state.tickets[ticketId] || {};
+    state.tickets[ticketId] = {
+      ...ticketState,
+      branchName: fixResult.branchName,
+      diffStat: fixResult.diffStat,
+      gateVerdict: gateResult.verdict,
+      updatedAt: new Date().toISOString()
+    };
+    saveState(state);
+  }
 }
 
 /**
  * Crew: Main orchestrator
  */
 export async function crew(fixture = null, options = {}) {
-  const { dryRun = false, timeoutMinutes = 360 } = options;
+  const { dryRun = false, timeoutMinutes = 360, maxTickets = 0 } = options;
   const startTime = Date.now();
   const config = loadConfig();
 
@@ -201,6 +294,7 @@ export async function crew(fixture = null, options = {}) {
   console.log(`Test command: ${config.testCommand}`);
   console.log(`Timeout: ${timeoutMinutes} minutes`);
   console.log(`Dry run: ${dryRun}`);
+  if (maxTickets > 0) console.log(`Max tickets: ${maxTickets}`);
 
   writeRunLog({ event: 'CREW_START', config });
 
@@ -219,13 +313,23 @@ export async function crew(fixture = null, options = {}) {
 
     // Omega Bridge: Apply triage ranking
     console.log('\n--- OMEGA TRIAGE ---');
+    let omegaSource = null;
     const rankedIssues = await omegaBridge(issues, {
       topN: 10,
-      forceDeterministic: dryRun
+      forceDeterministic: dryRun,
+      model: config.omegaModel,
+      baseUrl: config.omegaModelBaseUrl,
+      onStatus: s => { omegaSource = s; }
     });
 
     console.log(`Ranked ${rankedIssues.length} issues`);
-    writeRunLog({ event: 'OMEGA_RANKING_COMPLETE', rankedCount: rankedIssues.length });
+    writeRunLog({
+      event: 'OMEGA_RANKING_COMPLETE',
+      rankedCount: rankedIssues.length,
+      omegaSource,
+      model: config.omegaModel,
+      baseUrl: config.omegaModelBaseUrl
+    });
 
     // Process each ticket
     console.log('\n--- SURGEON & GATEKEEPER PHASE ---');
@@ -233,12 +337,36 @@ export async function crew(fixture = null, options = {}) {
 
     // Resume safely: any ticket a previous (possibly killed) run left mid-flight
     // is reset to QUEUED so reprocessing never hits an invalid transition.
-    const state = loadState();
-    resetMidFlightTickets(state);
+    let state = loadState();
+    // Record whether this run actually resumes prior work BEFORE any processing:
+    // the loaded state already contained tickets, or mid-flight tickets were
+    // reset. Used to gate the pull-the-plug banner in the report.
+    const ticketsAtCrewStart = Object.keys(state.tickets).length;
+    const midFlightReset = resetMidFlightTickets(state);
+    const resumedPriorWork = ticketsAtCrewStart > 0 || midFlightReset.length > 0;
     saveState(state);
 
     for (const ticket of rankedIssues) {
       const ticketId = ticket.key || ticket.id;
+
+      // Stop starting new tickets once maxTickets (when set) is reached.
+      if (maxTickets > 0 && processedCount >= maxTickets) {
+        console.log(`[Crew] Max tickets reached: ${maxTickets}`);
+        break;
+      }
+
+      // Check the timeout before starting each next ticket, not only after one finishes.
+      const elapsedBefore = (Date.now() - startTime) / 60000;
+      if (elapsedBefore >= timeoutMinutes) {
+        console.log(`[Crew] Timeout reached after ${elapsedBefore.toFixed(1)} minutes`);
+        writeRunLog({ event: 'TIMEOUT', elapsedMinutes: elapsedBefore });
+        break;
+      }
+
+      // Reload the freshest persisted state: a previous iteration (or another
+      // process) may have written terminal states for earlier tickets, and a
+      // stale in-memory object would overwrite ACCEPTED/REJECTED back to QUEUED.
+      state = loadState();
 
       // Check if already accepted or quarantined
       const ticketState = state.tickets[ticketId];
@@ -249,6 +377,15 @@ export async function crew(fixture = null, options = {}) {
       if (ticketState?.state === STATES.QUARANTINED) {
         console.log(`[Crew] Skipping quarantined ticket: ${ticketId}`);
         continue;
+      }
+
+      // A ticket left REJECTED by a previous run would crash processTicket on
+      // REJECTED -> FIXING; requeue it (REJECTED -> QUEUED, retryCount preserved)
+      // before processing so it can be retried.
+      if (ticketState?.state === STATES.REJECTED) {
+        console.log(`[Crew] Requeueing previously rejected ticket: ${ticketId}`);
+        transitionTicket(state, ticketId, STATES.QUEUED);
+        saveState(state);
       }
 
       // Persist ticket metadata so the report can render it even in dry-run.
@@ -277,14 +414,6 @@ export async function crew(fixture = null, options = {}) {
       // Process ticket
       await processTicket(ticket, config, dryRun);
       processedCount++;
-
-      // Check timeout
-      const elapsed = (Date.now() - startTime) / 60000;
-      if (elapsed >= timeoutMinutes) {
-        console.log(`[Crew] Timeout reached after ${elapsed.toFixed(1)} minutes`);
-        writeRunLog({ event: 'TIMEOUT', elapsedMinutes: elapsed });
-        break;
-      }
     }
 
     // Get final state
@@ -305,7 +434,7 @@ export async function crew(fixture = null, options = {}) {
         severity: t.severity || 'INFO',
         message: t.message || t.messageSummary || 'N/A'
       })),
-      pullThePlug: finalState.lastCheckpoint,
+      pullThePlug: resumedPriorWork ? finalState.lastCheckpoint : null,
       summary: {
         processed: processedCount,
         accepted: acceptedCount,
@@ -368,13 +497,17 @@ function checkResume() {
 }
 
 /**
- * CLI entry point: node src/crew.mjs [--fixture <path>] [--dry-run]
+ * CLI entry point:
+ *   node src/crew.mjs [--fixture <path>] [--dry-run]
+ *                    [--max-tickets N]
+ *                    [--timeout N | --timeout-minutes N]
  */
 function main() {
   const args = process.argv.slice(2);
   let fixture = null;
   let dryRun = false;
   let timeoutMinutes = DEFAULT_CONFIG.timeoutMinutes;
+  let maxTickets = 0;
 
   for (let i = 0; i < args.length; i++) {
     switch (args[i]) {
@@ -384,8 +517,14 @@ function main() {
       case '--dry-run':
         dryRun = true;
         break;
+      case '--max-tickets':
+        maxTickets = Number.parseInt(args[++i], 10);
+        if (Number.isNaN(maxTickets)) maxTickets = 0;
+        break;
       case '--timeout':
-        timeoutMinutes = Number.parseInt(args[++i], 10) || DEFAULT_CONFIG.timeoutMinutes;
+      case '--timeout-minutes':
+        timeoutMinutes = Number.parseInt(args[++i], 10);
+        if (Number.isNaN(timeoutMinutes)) timeoutMinutes = DEFAULT_CONFIG.timeoutMinutes;
         break;
       default:
         console.error(`Unknown argument: ${args[i]}`);
@@ -401,7 +540,7 @@ function main() {
   }
 
   checkResume();
-  crew(fixture, { dryRun, timeoutMinutes })
+  crew(fixture, { dryRun, timeoutMinutes, maxTickets })
     .catch(err => {
       console.error('[Crew] CLI error:', err);
       process.exitCode = 1;

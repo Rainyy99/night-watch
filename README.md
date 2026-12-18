@@ -33,10 +33,12 @@ State is checkpointed to `night-watch.state.json` with an atomic tmp+rename writ
 
 1. **Scout** queries SonarQube Cloud for unresolved issues on the project and ranks them.
 2. **Omega** gives a triage rationale for the top tickets (or deterministic ranking kicks in).
-3. For each ticket, **Surgeon** creates an isolated git worktree/branch and asks Tirion to fix it. The diff must stay under `caps.diffSizeCap` and must not touch `caps.protectedPaths`.
-4. **Gatekeeper** runs the repo test command and checks the Sonar quality gate. A fix is `ACCEPTED` only with passing tests **and** a `OK`/`WARN` gate. **Nothing is ever merged automatically.**
+3. For each ticket, **Surgeon** creates an isolated git worktree/branch (named `fix-<ticketId>`) and asks Tirion to fix it. The diff must stay under `caps.diffSizeCap` and must not touch `caps.protectedPaths`.
+4. **Gatekeeper** runs the repo test command and checks the Sonar quality gate. A fix is `ACCEPTED` only with passing tests **and** a `OK`/`WARN` gate.
 5. **Reporter** writes the morning Markdown report + HTML dashboard to `reports/`.
 6. Every step is appended with a timestamp to `run-log.jsonl` for the ≥6h unattended run log.
+
+When a fix is accepted, **Surgeon** commits it to the `fix-<ticketId>` branch in the target repo (author **Night Watch**, message `fix: <ticketId> (Night Watch)`). The branch stays in the repo as evidence and is **never merged into `main`** and never pushed automatically. When a fix is rejected, its worktree and branch are cleaned up.
 
 ## Requirements
 
@@ -61,8 +63,16 @@ cp night-watch.config.example.json night-watch.config.json
 ```bash
 npm start            # node src/crew.mjs — live run
 node src/crew.mjs --fixture fixtures/sonar-issues.json --dry-run   # offline demo
+node src/crew.mjs --fixture fixtures/sonar-issues.json --dry-run --max-tickets 2   # only 2 tickets
 node --test          # run the test suite
 ```
+
+### CLI flags
+
+- `--fixture <path>` — load issues from a local file instead of the live Sonar API.
+- `--dry-run` — skip Tirion subprocess, git worktrees, tests and the live Sonar API.
+- `--max-tickets N` — stop starting new tickets once `N` have been processed (`0` = unlimited).
+- `--timeout N` / `--timeout-minutes N` — stop the run after `N` minutes (checked before each ticket, not only after the previous one finishes).
 
 ### Offline dry-run demo
 

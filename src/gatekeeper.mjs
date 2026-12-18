@@ -28,14 +28,17 @@ function buildSpawnEnv(extra = {}) {
 /**
  * Run the target repo test command synchronously.
  * @param {string} testCommand shell command to run
+ * @param {string} [cwd] working directory for the test run (defaults to process.cwd())
  * @returns {{success: boolean, error?: string}}
  */
-function runTests(testCommand) {
-  console.log(`[Gatekeeper] Running tests: ${testCommand}`);
+function runTests(testCommand, cwd) {
+  console.log(`[Gatekeeper] Running tests: ${testCommand} (cwd ${cwd || process.cwd()})`);
   try {
     execSync(testCommand, {
       stdio: 'inherit',
-      cwd: process.cwd(),
+      cwd: cwd || process.cwd(),
+      timeout: 10 * 60 * 1000,
+      maxBuffer: 32 * 1024 * 1024,
       env: buildSpawnEnv()
     });
     console.log('[Gatekeeper] Tests passed');
@@ -102,10 +105,10 @@ function decideVerdict(testResult, sonarStatus) {
  * @param {string} ticketId
  * @param {string} testCommand
  * @param {string} projectKey
- * @param {object} [options] { dryRun, runTestsFn, qualityGateFn }
+ * @param {object} [options] { dryRun, runTestsFn, qualityGateFn, cwd }
  */
 export async function gatekeeper(ticketId, testCommand, projectKey, options = {}) {
-  const { dryRun = false, runTestsFn = runTests, qualityGateFn = checkSonarQualityGate } = options;
+  const { dryRun = false, runTestsFn = runTests, qualityGateFn = checkSonarQualityGate, cwd } = options;
 
   console.log(`[Gatekeeper] Checking ${ticketId}`);
 
@@ -118,7 +121,7 @@ export async function gatekeeper(ticketId, testCommand, projectKey, options = {}
     };
   }
 
-  const testResult = await runTestsFn(testCommand);
+  const testResult = await runTestsFn(testCommand, cwd);
   console.log(`[Gatekeeper] Test result: ${testResult.success ? 'PASS' : 'FAIL'}`);
 
   const sonarStatus = await qualityGateFn(projectKey);

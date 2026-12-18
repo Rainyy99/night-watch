@@ -11,6 +11,8 @@
 
 import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
+import { join } from 'path';
+import { homedir } from 'os';
 
 const DEFAULT_MODEL = process.env.OMEGA_MODEL || 'deepseek-v4-flash-0731:free';
 const DEFAULT_BASE_URL = process.env.OMEGA_MODEL_BASE_URL || 'https://your-omega-instance';
@@ -18,7 +20,12 @@ const DEFAULT_BASE_URL = process.env.OMEGA_MODEL_BASE_URL || 'https://your-omega
 // Absolute path to the Omega CLI. Resolved once from config/env so the command
 // is never looked up via PATH (SonarQube S4036). Can be overridden with the
 // OMEGA_BIN environment variable.
-const OMEGA_BIN = process.env.OMEGA_BIN || '/home/hatch/workspace/tools/omega/bin/omega';
+const OMEGA_BIN = process.env.OMEGA_BIN || join(homedir(), 'workspace', 'tools', 'omega', 'bin', 'omega');
+
+// CrowLLM free tier 429s often; retry the invocation up to 3 attempts total with
+// a 30s pause between attempts before falling back to deterministic ranking.
+const OMEGA_MAX_ATTEMPTS = 3;
+const OMEGA_RETRY_DELAY_MS = 30 * 1000;
 
 /**
  * Build an explicit env for every subprocess with a fixed, controlled PATH so
@@ -65,7 +72,64 @@ function buildTriagePrompt(tickets, topN = 10) {
 
 ${issues}
 
-Rank the top ${topN} issues and explain in ONE LINE each why it should be fixed first. Return JSON array of objects with "id" (index from list) and "reason" (one line).`;
+Rank the top ${topN} issues and explain in ONE LINE each why it should be fixed first. Return JSON array of objects with "id" (index from list) and "reason" (one line). Do not use any tools. Reply with only the JSON array.`;
+}
+
+/**
+ * Synchronous sleep using Atomics.wait on a SharedArrayBuffer (no async, no
+ * timers that could be skipped). Used to pause between Omega retry attempts.
+ * @param {number} ms milliseconds to block
+ */
+function sleepSync(ms) {
+  const sab = new SharedArrayBuffer(4);
+  const int32 = new Int32Array(sab);
+  Atomics.wait(int32, 0, 0, ms);
+}
+
+/**
+ * Parse the raw Omega chat output into a ranked JSON array.
+ *
+ * `omega chat --json` returns an ENVELOPE object {content: string, ...}, not a
+ * bare JSON array, so a plain JSON.parse + Array.isArray never succeeds. The
+ * real ranking JSON lives inside the envelope's `content` string (possibly
+ * wrapped in ```json ... ``` fences).
+ *
+ * @param {string} output raw text from Omega
+ * @returns {Array|null} parsed ranking array, or null on any garbage
+ */
+export function parseOmegaRanking(output) {
+  if (typeof output !== 'string' || output.trim() === '') return null;
+
+  const findArray = (text) => {
+    const first = text.indexOf('[');
+    const last = text.lastIndexOf(']');
+    if (first === -1 || last === -1 || last < first) return null;
+    const candidate = text.slice(first, last + 1);
+    try {
+      const parsed = JSON.parse(candidate);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  try {
+    const parsed = JSON.parse(output);
+    // Bare JSON array.
+    if (Array.isArray(parsed)) return parsed;
+
+    // Envelope object: try parsed.content directly, or extract the array from it.
+    if (parsed && typeof parsed === 'object' && typeof parsed.content === 'string') {
+      const direct = findArray(parsed.content);
+      if (direct) return direct;
+    }
+
+    // If the whole output (not just content) fenced a JSON array, try that too.
+    return findArray(output);
+  } catch (e) {
+    // Not valid JSON at all: extract the first-to-last bracket substring.
+    return findArray(output);
+  }
 }
 
 /**
@@ -84,26 +148,43 @@ async function getOmegaRanking(tickets, topN = 10, model = DEFAULT_MODEL, baseUr
 
   const prompt = buildTriagePrompt(tickets, topN);
 
-  try {
-    console.log(`[Omega Bridge] Invoking Omega for triage ranking (model ${model})`);
-    const output = execFileSync(OMEGA_BIN, buildOmegaArgs(model, prompt), {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
-      env: buildSpawnEnv({ OMEGA_MODEL_BASE_URL: baseUrl })
-    });
+  let lastError = null;
+  for (let attempt = 1; attempt <= OMEGA_MAX_ATTEMPTS; attempt++) {
+    try {
+      console.log(`[Omega Bridge] Invoking Omega for triage ranking (model ${model}) attempt ${attempt}/${OMEGA_MAX_ATTEMPTS}`);
+      const output = execFileSync(OMEGA_BIN, buildOmegaArgs(model, prompt), {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 180 * 1000,
+        maxBuffer: 16 * 1024 * 1024,
+        env: buildSpawnEnv({ OMEGA_MODEL_BASE_URL: baseUrl })
+      });
 
-    const json = JSON.parse(output);
-    if (Array.isArray(json)) {
-      console.log(`[Omega Bridge] Received ${json.length} ranked tickets from Omega`);
-      return json;
+      const ranking = parseOmegaRanking(output);
+      if (ranking) {
+        console.log(`[Omega Bridge] Received ${ranking.length} ranked tickets from Omega`);
+        return ranking;
+      }
+
+      // Bad/empty JSON is not rate-limit specific; retry anyway to be robust.
+      lastError = new Error('Omega did not return a valid ranking JSON array');
+    } catch (error) {
+      lastError = error;
+      console.error(`[Omega Bridge] Omega attempt ${attempt}/${OMEGA_MAX_ATTEMPTS} failed: ${error.message}`);
+      if (/429|rate/i.test(error.message)) {
+        console.log('[Omega Bridge] Rate limited (429); retrying after a pause');
+      }
     }
 
-    console.log('[Omega Bridge] Omega did not return expected JSON array, using fallback');
-    return null;
-  } catch (error) {
-    console.error(`[Omega Bridge] Omega failed: ${error.message}, using deterministic ranking`);
-    return null;
+    // Pause before the next attempt (sync sleep via Atomics.wait).
+    if (attempt < OMEGA_MAX_ATTEMPTS) {
+      console.log(`[Omega Bridge] Pausing ${OMEGA_RETRY_DELAY_MS / 1000}s before retry`);
+      sleepSync(OMEGA_RETRY_DELAY_MS);
+    }
   }
+
+  console.error(`[Omega Bridge] All ${OMEGA_MAX_ATTEMPTS} attempts failed: ${lastError?.message}, using deterministic ranking`);
+  return null;
 }
 
 /**
@@ -143,26 +224,30 @@ function applyOmegaRanking(tickets, omegaRanks) {
 /**
  * Omega Bridge: Get ranked tickets with Omega triage.
  * @param {Array} tickets issues to rank
- * @param {object} [options] { topN, forceDeterministic, model, baseUrl }
+ * @param {object} [options] { topN, forceDeterministic, model, baseUrl, onStatus }
  */
 export async function omegaBridge(tickets, options = {}) {
   const {
     topN = 10,
     forceDeterministic = false,
     model = DEFAULT_MODEL,
-    baseUrl = DEFAULT_BASE_URL
+    baseUrl = DEFAULT_BASE_URL,
+    onStatus
   } = options;
 
   if (forceDeterministic || !omegaAvailable()) {
     console.log('[Omega Bridge] Using deterministic ranking');
+    if (typeof onStatus === 'function') onStatus('deterministic');
     return tickets;
   }
 
   const omegaRanks = await getOmegaRanking(tickets, topN, model, baseUrl);
   if (omegaRanks) {
+    if (typeof onStatus === 'function') onStatus('omega');
     return applyOmegaRanking(tickets, omegaRanks);
   }
 
+  if (typeof onStatus === 'function') onStatus('deterministic');
   return tickets;
 }
 

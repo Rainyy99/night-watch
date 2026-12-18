@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { gatekeeper, decideVerdict } from '../src/gatekeeper.mjs';
+import { mkdtempSync, rmSync, existsSync } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { gatekeeper, decideVerdict, runTests } from '../src/gatekeeper.mjs';
 
 test('decideVerdict ACCEPTs when tests pass and gate is OK', () => {
   const v = decideVerdict({ success: true }, 'OK');
@@ -61,4 +64,23 @@ test('gatekeeper dry-run skips both test execution and gate check', async () => 
   assert.equal(result.dryRun, true);
   assert.equal(testRan, false);
   assert.equal(gateRan, false);
+});
+
+test('gatekeeper runs the real command in options.cwd, not the crew cwd', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'night-watch-gatekeeper-cwd-'));
+  try {
+    // Real runTests path writes marker.txt into the provided cwd.
+    const markerPath = join(cwd, 'marker.txt');
+    const cmd = `node -e "require('fs').writeFileSync(require('path').join(process.cwd(), 'marker.txt'), 'here')"`;
+    const result = await gatekeeper('T4', cmd, 'acme', {
+      cwd,
+      qualityGateFn: async () => 'OK'
+    });
+
+    assert.equal(result.verdict, 'ACCEPTED');
+    assert.equal(result.sonarStatus, 'OK');
+    assert.equal(existsSync(markerPath), true, 'marker.txt must be written in options.cwd');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

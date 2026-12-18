@@ -20,6 +20,32 @@ function formatTimestamp(isoString) {
 }
 
 /**
+ * Derive the Fix Result display value for a ticket.
+ *
+ * crew persists branchName, diffStat and gateVerdict on the ticket in state,
+ * but older entries only carry fixResult. Preference order:
+ *  1. fixResult when present;
+ *  2. branch name (plus ' (+A/-D)' diff stat when present), e.g. 'fix-KEY (+27/-23)';
+ *  3. 'N/A'.
+ * Pipe characters are escaped for the Markdown table cell.
+ * @param {object} t ticket
+ * @returns {string}
+ */
+function deriveFixResult(t) {
+  if (t.fixResult) return String(t.fixResult).replace(/\|/g, '\\|');
+  if (t.branchName) {
+    let value = t.branchName;
+    if (t.diffStat && (t.diffStat.additions !== undefined || t.diffStat.deletions !== undefined)) {
+      const add = t.diffStat.additions || 0;
+      const del = t.diffStat.deletions || 0;
+      value += ` (+${add}/-${del})`;
+    }
+    return value.replace(/\|/g, '\\|');
+  }
+  return 'N/A';
+}
+
+/**
  * Get state badge HTML
  */
 function getStateBadge(state) {
@@ -72,7 +98,7 @@ function writeMarkdownReport(data) {
     const message = t.message || t.messageSummary || 'N/A';
     const url = t.url || '#';
 
-    return `| ${statusBadge} | ${severityBadge} | ${issueKey} | ${message.substring(0, 50)}... | ${t.fixResult || 'N/A'} |`;
+    return `| ${statusBadge} | ${severityBadge} | ${issueKey} | ${message.substring(0, 50)}... | ${deriveFixResult(t)} |`;
   }).join('\n');
 
   const table = `| Status | Severity | Key | Message | Fix Result |\n`;
@@ -103,7 +129,7 @@ function writeHtmlDashboard(data) {
     const severityClass = t.severity === 'BLOCKER' ? 'text-red-500' : t.severity === 'CRITICAL' ? 'text-orange-500' : 'text-yellow-500';
     const issueKey = t.key || t.id || 'N/A';
     const message = t.message || t.messageSummary || 'N/A';
-    const fixResult = t.fixResult || 'N/A';
+    const fixResult = deriveFixResult(t);
 
     return `<tr>
       <td class="px-4 py-2 border-b border-gray-700 ${statusClass}">${t.state}</td>
