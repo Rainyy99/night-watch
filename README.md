@@ -40,6 +40,10 @@ State is checkpointed to `night-watch.state.json` with an atomic tmp+rename writ
 
 When a fix is accepted, **Surgeon** commits it to the `fix-<ticketId>` branch in the target repo (author **Night Watch**, message `fix: <ticketId> (Night Watch)`). The branch stays in the repo as evidence and is **never merged into `main`** and never pushed automatically. When a fix is rejected, its worktree and branch are cleaned up.
 
+### Watch phase (overnight idle)
+
+Once the initial queue has been processed, the crew does **not** exit while the shift timeout is still ahead: it enters a **watch phase** that runs until `timeoutMinutes` elapses. Each `watchIntervalMinutes` (default 15) the crew re-scouts the Sonar project, counts open issues and requeues any new or previously-rejected ones (processing them with the normal surgeon/gatekeeper path), and reruns the configured `testCommand` once as a flaky-test rerun — recording a `WATCH_CYCLE` run-log event with `openIssues`, `newIssues` and `testPassed`. A failing test rerun never crashes the watch phase. Dry runs always skip the watch phase.
+
 ## Requirements
 
 - **Node.js 24+** (built-ins only, zero npm dependencies)

@@ -14,5 +14,6 @@
   "omegaModel": "deepseek-v4-flash-0731:free",
   "omegaModelBaseUrl": "https://your-omega-instance",
   "timeoutMinutes": 360,
-  "checkpointInterval": 60
+  "checkpointInterval": 60,
+  "watchIntervalMinutes": 15
 }
